@@ -1,0 +1,221 @@
+// MongoDB Comprehensive Aggregation Pipeline
+// This pipeline demonstrates all major aggregation stages working with funding data
+
+[
+  // Stage 1: MATCH - Filter by funding types and source
+  {
+    $match: {
+      /**
+       * Filter for specific funding types from DIVISION source
+       * LOA (a01f6984-9817-4feb-a620-cd8dc640cc20)
+       * Sponsor Direct (2764b220-cad3-4a36-947a-a392e7423be8)
+       * Direct Cite (3c3362d6-2aa4-4ad3-bcf0-070de53ddfbd)
+       * Control Account (611340b6-44dc-4561-892c-eb4984d1b098)
+       * Reimbursement (cf126345-4a35-41e7-8c1c-265d43476357)
+       */
+      $or: [
+        // LOA
+        {FundingType: "a01f6984-9817-4feb-a620-cd8dc640cc20", SOURCE: "DIVISION"},
+        
+        // Sponsor Direct
+        {FundingType: "2764b220-cad3-4a36-947a-a392e7423be8", SOURCE: "DIVISION"},
+        
+        // Direct Cite
+        {FundingType: "3c3362d6-2aa4-4ad3-bcf0-070de53ddfbd", SOURCE: "DIVISION"},
+        
+        // Control Account
+        {FundingType: "611340b6-44dc-4561-892c-eb4984d1b098", SOURCE: "DIVISION"},
+        
+        // Reimbursement
+        {FundingType: "cf126345-4a35-41e7-8c1c-265d43476357", SOURCE: "DIVISION"}
+      ]
+    }
+  },
+
+  // Stage 2: Add human-readable funding type names
+  {
+    $addFields: {
+      FundingTypeName: {
+        $switch: {
+          branches: [
+            { case: { $eq: ["$FundingType", "a01f6984-9817-4feb-a620-cd8dc640cc20"] }, then: "LOA" },
+            { case: { $eq: ["$FundingType", "2764b220-cad3-4a36-947a-a392e7423be8"] }, then: "Sponsor Direct" },
+            { case: { $eq: ["$FundingType", "3c3362d6-2aa4-4ad3-bcf0-070de53ddfbd"] }, then: "Direct Cite" },
+            { case: { $eq: ["$FundingType", "611340b6-44dc-4561-892c-eb4984d1b098"] }, then: "Control Account" },
+            { case: { $eq: ["$FundingType", "cf126345-4a35-41e7-8c1c-265d43476357"] }, then: "Reimbursement" }
+          ],
+          default: "Unknown Funding Type"
+        }
+      }
+    }
+  },
+
+  // Stage 3: LOOKUP - Join with project details collection
+  {
+    $lookup: {
+      from: "projects",              // Collection to join with
+      localField: "ProjectId",       // Field from the current collection
+      foreignField: "_id",           // Field from the projects collection
+      as: "ProjectDetails"           // Output array field name
+    }
+  },
+
+  // Stage 4: UNWIND - Deconstruct the ProjectDetails array
+  {
+    $unwind: {
+      path: "$ProjectDetails",
+      preserveNullAndEmptyArrays: true  // Keep documents even if no project match
+    }
+  },
+
+  // Stage 5: LOOKUP - Join with organization/division details
+  {
+    $lookup: {
+      from: "organizations",
+      localField: "ProjectDetails.OrganizationId",
+      foreignField: "_id",
+      as: "OrganizationInfo"
+    }
+  },
+
+  // Stage 6: UNWIND - Deconstruct the OrganizationInfo array
+  {
+    $unwind: {
+      path: "$OrganizationInfo",
+      preserveNullAndEmptyArrays: true
+    }
+  },
+
+  // Stage 7: MATCH - Additional filtering after joins
+  {
+    $match: {
+      "ProjectDetails.Status": { $ne: "Cancelled" },  // Exclude cancelled projects
+      "ProjectDetails.Budget": { $gt: 0 }             // Only projects with budget
+    }
+  },
+
+  // Stage 8: GROUP - Aggregate data by funding type
+  {
+    $group: {
+      _id: {
+        FundingType: "$FundingTypeName",
+        Organization: "$OrganizationInfo.Name"
+      },
+      TotalProjects: { $sum: 1 },
+      TotalBudget: { $sum: "$ProjectDetails.Budget" },
+      AverageBudget: { $avg: "$ProjectDetails.Budget" },
+      MaxBudget: { $max: "$ProjectDetails.Budget" },
+      MinBudget: { $min: "$ProjectDetails.Budget" },
+      Projects: {
+        $push: {
+          ProjectName: "$ProjectDetails.Name",
+          ProjectId: "$ProjectId",
+          Budget: "$ProjectDetails.Budget",
+          Status: "$ProjectDetails.Status",
+          StartDate: "$ProjectDetails.StartDate"
+        }
+      }
+    }
+  },
+
+  // Stage 9: PROJECT - Shape the output document
+  {
+    $project: {
+      _id: 0,                                    // Exclude the _id field
+      FundingType: "$_id.FundingType",
+      Organization: "$_id.Organization",
+      TotalProjects: 1,
+      TotalBudget: { $round: ["$TotalBudget", 2] },
+      AverageBudget: { $round: ["$AverageBudget", 2] },
+      MaxBudget: 1,
+      MinBudget: 1,
+      BudgetRange: {
+        $subtract: ["$MaxBudget", "$MinBudget"]
+      },
+      Projects: 1,
+      // Add calculated fields
+      AverageBudgetPerProject: {
+        $round: [
+          { $divide: ["$TotalBudget", "$TotalProjects"] },
+          2
+        ]
+      }
+    }
+  },
+
+  // Stage 10: SORT - Order results by total budget descending
+  {
+    $sort: {
+      TotalBudget: -1,        // Primary sort: highest budget first
+      FundingType: 1          // Secondary sort: alphabetical by funding type
+    }
+  },
+
+  // Optional: Limit results for testing
+  // { $limit: 10 }
+]
+
+// ============================================================================
+// ALTERNATIVE EXAMPLE: Detailed Project Analysis
+// ============================================================================
+// This alternative pipeline provides project-level details instead of aggregates
+
+/*
+[
+  // Match and add funding type name (same as above)
+  {
+    $match: {
+      $or: [
+        {FundingType: "a01f6984-9817-4feb-a620-cd8dc640cc20", SOURCE: "DIVISION"},
+        {FundingType: "2764b220-cad3-4a36-947a-a392e7423be8", SOURCE: "DIVISION"},
+        {FundingType: "3c3362d6-2aa4-4ad3-bcf0-070de53ddfbd", SOURCE: "DIVISION"},
+        {FundingType: "611340b6-44dc-4561-892c-eb4984d1b098", SOURCE: "DIVISION"},
+        {FundingType: "cf126345-4a35-41e7-8c1c-265d43476357", SOURCE: "DIVISION"}
+      ]
+    }
+  },
+  
+  // Lookup project details
+  {
+    $lookup: {
+      from: "projects",
+      localField: "ProjectId",
+      foreignField: "_id",
+      as: "ProjectDetails"
+    }
+  },
+  
+  // Unwind projects
+  {
+    $unwind: "$ProjectDetails"
+  },
+  
+  // Project final output with selected fields
+  {
+    $project: {
+      FundingType: 1,
+      FundingTypeName: {
+        $switch: {
+          branches: [
+            { case: { $eq: ["$FundingType", "a01f6984-9817-4feb-a620-cd8dc640cc20"] }, then: "LOA" },
+            { case: { $eq: ["$FundingType", "2764b220-cad3-4a36-947a-a392e7423be8"] }, then: "Sponsor Direct" },
+            { case: { $eq: ["$FundingType", "3c3362d6-2aa4-4ad3-bcf0-070de53ddfbd"] }, then: "Direct Cite" },
+            { case: { $eq: ["$FundingType", "611340b6-44dc-4561-892c-eb4984d1b098"] }, then: "Control Account" },
+            { case: { $eq: ["$FundingType", "cf126345-4a35-41e7-8c1c-265d43476357"] }, then: "Reimbursement" }
+          ],
+          default: "Unknown"
+        }
+      },
+      ProjectName: "$ProjectDetails.Name",
+      Budget: "$ProjectDetails.Budget",
+      Status: "$ProjectDetails.Status",
+      SOURCE: 1
+    }
+  },
+  
+  // Sort by budget
+  {
+    $sort: { Budget: -1 }
+  }
+]
+*/
